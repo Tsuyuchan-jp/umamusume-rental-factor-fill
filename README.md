@@ -2,6 +2,9 @@
 
 U-tools のスキル一覧を、[ウマ娘DB](https://uma.pure-db.com/) の **高度フレンド検索** の因子欄へまとめて入れる Tampermonkey スクリプトです。
 
+- リポジトリ: https://github.com/Tsuyuchan-jp/umamusume-rental-factor-fill
+- スクリプト（インストール用）: https://github.com/Tsuyuchan-jp/umamusume-rental-factor-fill/raw/master/umamusume-rental-factor-fill.user.js
+
 検索ボタンは押しません。入力のあと、OR 切替・個数指定・検索は人がやります。
 
 非公式・非商用です。ウマ娘DB およびゲームの権利は各権利者に帰属します。
@@ -9,8 +12,8 @@ U-tools のスキル一覧を、[ウマ娘DB](https://uma.pure-db.com/) の **�
 ## 入れる
 
 1. ブラウザに [Tampermonkey](https://www.tampermonkey.net/) を入れる（Chrome / Edge / Firefox。Violentmonkey でも可）
-2. このリポジトリの [`umamusume-rental-factor-fill.user.js`](umamusume-rental-factor-fill.user.js) を開く
-3. Tampermonkey が「インストール」を出せばそれを押す。出ない場合は、Tampermonkey のダッシュボード → 新規スクリプトにファイルの中身を貼って保存する
+2. 上の **スクリプト（インストール用）** のリンクを開く。Tampermonkey がインストール確認を出せばそれを押す
+3. 出ない場合は、[スクリプト本体](https://github.com/Tsuyuchan-jp/umamusume-rental-factor-fill/blob/master/umamusume-rental-factor-fill.user.js) の中身をコピーし、Tampermonkey のダッシュボード → 新規スクリプトに貼って保存する
 
 ## 使う
 
@@ -42,7 +45,7 @@ U-tools のスキル一覧を、[ウマ娘DB](https://uma.pure-db.com/) の **�
 
 ## 更新
 
-同じファイルの新しい中身を、Tampermonkey の該当スクリプトに貼り直して保存してください。`@version` が上がっていれば更新です。
+同じスクリプトの新しい中身を、Tampermonkey の該当スクリプトに貼り直して保存してください。`@version` が上がっていれば更新です。インストール用リンクを開き直しても更新できることがあります。
 
 開発者向け: `npm test` のあと `npm run build` で `umamusume-rental-factor-fill.user.js` を作り直します。設計の正本は [PROJECT.md](PROJECT.md) です。
 
