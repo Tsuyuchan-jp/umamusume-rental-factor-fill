@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         レンタル因子貼り付け
 // @namespace    umamusume-rental-factor-fill
-// @version      0.1.4
+// @version      0.1.5
 // @description  U-toolsのスキル一覧をウマ娘DB高度フレンド検索の因子欄へ入力する
 // @match        https://uma.pure-db.com/*/advanced-search
 // @match        https://uma.pure-db.com/*/advanced-search*
@@ -327,6 +327,65 @@ function findEmptyNameTrigger() {
   return null;
 }
 
+function isTrashButton(btn) {
+  if (!btn || btn.tagName !== 'BUTTON' || isPlusButton(btn)) {
+    return false;
+  }
+  var label = (btn.getAttribute('aria-label') || '') + (btn.getAttribute('title') || '');
+  if (label.indexOf('削除') !== -1) {
+    return true;
+  }
+  var svg = btn.querySelector('svg');
+  if (!svg) {
+    return false;
+  }
+  var hay = (svg.getAttribute('class') || '') + ' ' + (svg.getAttribute('data-lucide') || '');
+  return hay.indexOf('trash') !== -1;
+}
+
+/**
+ * 行の赤ゴミ箱。グループ削除（トリガーより前）は使わない。
+ * 最も近い祖先でゴミ箱が1つだけ、かつ名前トリガーより後ろにあるもの。
+ */
+function findRowDeleteButton(trigger) {
+  var el = trigger;
+  for (var depth = 0; depth < 10 && el; depth++) {
+    el = el.parentElement;
+    if (!el || el === document.body) {
+      break;
+    }
+    var trashes = [];
+    var btns = el.querySelectorAll('button');
+    for (var i = 0; i < btns.length; i++) {
+      if (isTrashButton(btns[i]) && inFactorRange(btns[i])) {
+        trashes.push(btns[i]);
+      }
+    }
+    if (trashes.length === 1 && isAfter(trigger, trashes[0])) {
+      return trashes[0];
+    }
+  }
+  return null;
+}
+
+/** 候補なしで汚れた空行を消し、空状態のポップアップごと捨てる。 */
+async function discardEmptyRow(trigger) {
+  if (!trigger || !trigger.isConnected) {
+    return;
+  }
+  var trash = findRowDeleteButton(trigger);
+  if (!trash) {
+    return;
+  }
+  var before = factorNameTriggers().length;
+  await revealAndClick(trash);
+  try {
+    await waitFor(function () {
+      return !trigger.isConnected || factorNameTriggers().length < before;
+    }, 3000, '空行の削除');
+  } catch (err) {}
+}
+
 /** 空の因子なら唯一の＋。行があるときは最後の名前トリガーより後ろの最初の＋（グループ内）。 */
 function findRowAddPlus() {
   var pluses = factorPlusButtons();
@@ -630,7 +689,7 @@ async function fillNames(names, onProgress) {
     var result = await selectNameInTrigger(trigger, name);
     if (result.skipped) {
       skipped.push(name + '（' + result.reason + '）');
-      await closePopupAndWait();
+      await discardEmptyRow(trigger);
     }
   }
   return skipped;
