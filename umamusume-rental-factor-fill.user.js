@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         レンタル因子貼り付け
 // @namespace    umamusume-rental-factor-fill
-// @version      0.1.0
+// @version      0.1.1
 // @description  U-toolsのスキル一覧をウマ娘DB高度フレンド検索の因子欄へ入力する
 // @match        https://uma.pure-db.com/*/advanced-search
 // @match        https://uma.pure-db.com/*/advanced-search*
@@ -107,8 +107,8 @@ function normalizeSkillName(s) {
 /* パネルと因子入力。build 時にパース・正規化と結合する。 */
 
 var URFF_PANEL_ID = 'urff-panel';
-var URFF_NAP_MS = 60;
-var URFF_TIMEOUT_MS = 8000;
+var URFF_NAP_MS = 80;
+var URFF_TIMEOUT_MS = 15000;
 var abortRequested = false;
 var running = false;
 
@@ -118,22 +118,43 @@ function nap(ms) {
   });
 }
 
-function waitFor(predicate, timeoutMs) {
+function waitFor(predicate, timeoutMs, label) {
   var timeout = timeoutMs == null ? URFF_TIMEOUT_MS : timeoutMs;
+  var tag = label ? '待ち時間切れ: ' + label : '待ち時間切れ';
   return new Promise(function (resolve, reject) {
     if (predicate()) {
       resolve(true);
       return;
     }
-    var timer = setTimeout(function () {
+    var finished = false;
+    function succeed() {
+      if (finished) {
+        return;
+      }
+      finished = true;
+      clearTimeout(timer);
+      clearInterval(poll);
       observer.disconnect();
-      reject(new Error('待ち時間切れ'));
-    }, timeout);
+      resolve(true);
+    }
+    function fail() {
+      if (finished) {
+        return;
+      }
+      finished = true;
+      clearInterval(poll);
+      observer.disconnect();
+      reject(new Error(tag));
+    }
+    var timer = setTimeout(fail, timeout);
+    var poll = setInterval(function () {
+      if (predicate()) {
+        succeed();
+      }
+    }, 100);
     var observer = new MutationObserver(function () {
       if (predicate()) {
-        clearTimeout(timer);
-        observer.disconnect();
-        resolve(true);
+        succeed();
       }
     });
     observer.observe(document.body, {
@@ -316,12 +337,26 @@ function setNativeInputValue(input, value) {
   );
 }
 
+function reveal(el) {
+  if (!el || !el.scrollIntoView) {
+    return;
+  }
+  el.scrollIntoView({ block: 'center', inline: 'nearest', behavior: 'instant' });
+}
+
 function pointerClick(el) {
+  reveal(el);
   el.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, cancelable: true }));
   el.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true }));
   el.dispatchEvent(new PointerEvent('pointerup', { bubbles: true, cancelable: true }));
   el.dispatchEvent(new MouseEvent('mouseup', { bubbles: true, cancelable: true }));
   el.click();
+}
+
+async function revealAndClick(el) {
+  reveal(el);
+  await nap(URFF_NAP_MS);
+  pointerClick(el);
 }
 
 function closePopup() {
@@ -337,6 +372,7 @@ function throwIfAborted() {
 async function ensureEmptyNameRow() {
   var empty = findEmptyNameTrigger();
   if (empty) {
+    reveal(empty);
     return empty;
   }
   var plus = findRowAddPlus();
@@ -344,34 +380,57 @@ async function ensureEmptyNameRow() {
     throw new Error('因子欄の＋が見つかりません。ログイン後の高度フレンド検索か確認してください。');
   }
   var before = factorNameTriggers().length;
-  pointerClick(plus);
-  await waitFor(function () {
-    return factorNameTriggers().length > before || findEmptyNameTrigger();
-  });
+  var attempt = 0;
+  while (attempt < 3 && !findEmptyNameTrigger() && factorNameTriggers().length <= before) {
+    throwIfAborted();
+    plus = findRowAddPlus() || plus;
+    await revealAndClick(plus);
+    try {
+      await waitFor(function () {
+        return factorNameTriggers().length > before || findEmptyNameTrigger();
+      }, 5000, '因子行の追加');
+    } catch (err) {
+      attempt += 1;
+      if (attempt >= 3) {
+        throw err;
+      }
+      await nap(200);
+    }
+  }
   await nap(URFF_NAP_MS);
   empty = findEmptyNameTrigger();
   if (!empty) {
     throw new Error('空の因子行を追加できませんでした。');
   }
+  reveal(empty);
   return empty;
 }
 
 async function selectNameInTrigger(trigger, name) {
-  pointerClick(trigger);
-  await waitFor(function () {
-    return !!getOpenSearchInput();
-  });
+  await revealAndClick(trigger);
+  try {
+    await waitFor(function () {
+      return !!getOpenSearchInput();
+    }, URFF_TIMEOUT_MS, '検索欄を開く (' + name + ')');
+  } catch (err) {
+    return { skipped: true, reason: '検索欄が開きません' };
+  }
   var input = getOpenSearchInput();
   setNativeInputValue(input, name);
   var wanted = normalizeSkillName(name);
 
-  await waitFor(function () {
-    var opts = getOpenOptions();
-    var hits = opts.filter(function (o) {
-      return normalizeSkillName(optionLabel(o)) === wanted;
-    });
-    return hits.length === 1 || opts.length > 0;
-  });
+  try {
+    await waitFor(function () {
+      var opts = getOpenOptions();
+      var hits = opts.filter(function (o) {
+        return normalizeSkillName(optionLabel(o)) === wanted;
+      });
+      return hits.length === 1 || opts.length > 0;
+    }, URFF_TIMEOUT_MS, '候補の表示 (' + name + ')');
+  } catch (err) {
+    closePopup();
+    return { skipped: true, reason: '候補が表示されません' };
+  }
   await nap(URFF_NAP_MS);
 
   var matches = getOpenOptions().filter(function (o) {
@@ -384,10 +443,15 @@ async function selectNameInTrigger(trigger, name) {
       reason: matches.length === 0 ? '候補なし' : '一致が複数',
     };
   }
-  pointerClick(matches[0]);
-  await waitFor(function () {
-    return normalizeSkillName(triggerLabel(trigger)) === wanted;
-  });
+  await revealAndClick(matches[0]);
+  try {
+    await waitFor(function () {
+      return normalizeSkillName(triggerLabel(trigger)) === wanted;
+    }, URFF_TIMEOUT_MS, '選択の反映 (' + name + ')');
+  } catch (err) {
+    closePopup();
+    return { skipped: true, reason: '選択が反映されません' };
+  }
   await nap(URFF_NAP_MS);
   return { skipped: false };
 }
@@ -441,7 +505,7 @@ function mountPanel() {
   root.id = URFF_PANEL_ID;
   root.innerHTML =
     '<div class="urff-head">レンタル因子貼り付け</div>' +
-    '<textarea id="urff-input" rows="8" placeholder="U-toolsのスキル一覧を貼り付け"></textarea>' +
+    '<textarea id="urff-input" rows="5" placeholder="U-toolsのスキル一覧を貼り付け"></textarea>' +
     '<label class="urff-check"><input id="urff-one" type="checkbox"> 最初の1件だけ入れる（動作確認）</label>' +
     '<div class="urff-actions">' +
     '<button type="button" id="urff-run">実行</button>' +
@@ -454,7 +518,7 @@ function mountPanel() {
   style.textContent =
     '#' +
     URFF_PANEL_ID +
-    '{position:fixed;right:16px;bottom:16px;z-index:2147483000;width:320px;' +
+    '{position:fixed;right:16px;top:16px;z-index:2147483000;width:300px;' +
     'background:#1b1d22;color:#eee;border:1px solid #3a3f4b;border-radius:10px;' +
     'padding:10px 12px;font:13px/1.4 sans-serif;box-shadow:0 8px 24px rgba(0,0,0,.4);}' +
     '#' +
