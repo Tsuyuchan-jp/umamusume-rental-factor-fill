@@ -281,6 +281,29 @@ function closePopup() {
   document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
 }
 
+/** Escape のあと、検索ポップアップが閉じるまで待つ。残っていたらもう一度。 */
+async function closePopupAndWait() {
+  if (!getOpenSearchInput()) {
+    return;
+  }
+  closePopup();
+  try {
+    await waitFor(function () {
+      return !getOpenSearchInput();
+    }, 2000, 'ポップアップを閉じる');
+    return;
+  } catch (err) {
+    closePopup();
+  }
+  try {
+    await waitFor(function () {
+      return !getOpenSearchInput();
+    }, 2000, 'ポップアップを閉じる(再試行)');
+  } catch (err) {
+    // 閉じきれなくても次件の復旧に任せる
+  }
+}
+
 function throwIfAborted() {
   if (abortRequested) {
     throw new Error('中断しました');
@@ -322,38 +345,41 @@ async function ensureEmptyNameRow() {
 }
 
 async function selectNameInTrigger(trigger, name) {
+  await closePopupAndWait();
   await revealAndClick(trigger);
   try {
     await waitFor(function () {
       return !!getOpenSearchInput();
     }, 4000, '検索欄を開く (' + name + ')');
   } catch (err) {
+    await closePopupAndWait();
     return { skipped: true, reason: '検索欄が開きません' };
   }
   var input = getOpenSearchInput();
-  setNativeInputValue(input, name);
-  var wanted = normalizeSkillName(name);
+  var queryName = String(name).replace(/◎/g, '○');
+  setNativeInputValue(input, queryName);
+  var wanted = toWhiteFactorName(name);
 
   try {
     await waitFor(function () {
       var opts = getOpenOptions();
       for (var i = 0; i < opts.length; i++) {
-        if (normalizeSkillName(optionLabel(opts[i])) === wanted) {
+        if (toWhiteFactorName(optionLabel(opts[i])) === wanted) {
           return true;
         }
       }
       return false;
     }, 4000, '候補の表示 (' + name + ')');
   } catch (err) {
-    closePopup();
+    await closePopupAndWait();
     return { skipped: true, reason: '候補が表示されません' };
   }
 
   var matches = getOpenOptions().filter(function (o) {
-    return normalizeSkillName(optionLabel(o)) === wanted;
+    return toWhiteFactorName(optionLabel(o)) === wanted;
   });
   if (matches.length !== 1) {
-    closePopup();
+    await closePopupAndWait();
     return {
       skipped: true,
       reason: matches.length === 0 ? '候補なし' : '一致が複数',
@@ -362,10 +388,10 @@ async function selectNameInTrigger(trigger, name) {
   pointerClick(matches[0]);
   try {
     await waitFor(function () {
-      return normalizeSkillName(triggerLabel(trigger)) === wanted;
+      return toWhiteFactorName(triggerLabel(trigger)) === wanted;
     }, 4000, '選択の反映 (' + name + ')');
   } catch (err) {
-    closePopup();
+    await closePopupAndWait();
     return { skipped: true, reason: '選択が反映されません' };
   }
   return { skipped: false };
@@ -384,6 +410,7 @@ async function fillNames(names, onProgress) {
     var result = await selectNameInTrigger(trigger, name);
     if (result.skipped) {
       skipped.push(name + '（' + result.reason + '）');
+      await closePopupAndWait();
     }
   }
   return skipped;
@@ -488,7 +515,8 @@ async function onRun() {
     return;
   }
   var parsed = parseSkillList(document.getElementById('urff-input').value);
-  var names = parsed.names.slice();
+  var prepared = prepareFactorNames(parsed.names);
+  var names = prepared.names.slice();
   if (document.getElementById('urff-one').checked) {
     names = names.slice(0, 1);
   }
@@ -510,9 +538,11 @@ async function onRun() {
   try {
     setStatus('形式: ' + formatLabel(parsed) + ' / ' + names.length + '件');
     refreshFactorRoot();
-    var skipped = await fillNames(names, function (current, total, name) {
-      setStatus('形式: ' + formatLabel(parsed) + '\n' + current + ' / ' + total + '  ' + name);
-    });
+    var skipped = prepared.skipped.concat(
+      await fillNames(names, function (current, total, name) {
+        setStatus('形式: ' + formatLabel(parsed) + '\n' + current + ' / ' + total + '  ' + name);
+      })
+    );
     var msg = '完了 ' + names.length + '件。検索は人手で押してください。';
     if (skipped.length) {
       msg += '\nスキップ ' + skipped.length + '件';

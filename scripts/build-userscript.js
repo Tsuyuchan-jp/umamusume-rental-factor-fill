@@ -15,7 +15,7 @@ function stripExports(source) {
 const header = `// ==UserScript==
 // @name         レンタル因子貼り付け
 // @namespace    umamusume-rental-factor-fill
-// @version      0.1.2
+// @version      0.1.3
 // @description  U-toolsのスキル一覧をウマ娘DB高度フレンド検索の因子欄へ入力する
 // @match        https://uma.pure-db.com/*/advanced-search
 // @match        https://uma.pure-db.com/*/advanced-search*
