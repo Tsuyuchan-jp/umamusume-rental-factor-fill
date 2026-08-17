@@ -1,0 +1,471 @@
+/* パネルと因子入力。build 時にパース・正規化と結合する。 */
+
+var URFF_PANEL_ID = 'urff-panel';
+var URFF_NAP_MS = 60;
+var URFF_TIMEOUT_MS = 8000;
+var abortRequested = false;
+var running = false;
+
+function nap(ms) {
+  return new Promise(function (resolve) {
+    setTimeout(resolve, ms);
+  });
+}
+
+function waitFor(predicate, timeoutMs) {
+  var timeout = timeoutMs == null ? URFF_TIMEOUT_MS : timeoutMs;
+  return new Promise(function (resolve, reject) {
+    if (predicate()) {
+      resolve(true);
+      return;
+    }
+    var timer = setTimeout(function () {
+      observer.disconnect();
+      reject(new Error('待ち時間切れ'));
+    }, timeout);
+    var observer = new MutationObserver(function () {
+      if (predicate()) {
+        clearTimeout(timer);
+        observer.disconnect();
+        resolve(true);
+      }
+    });
+    observer.observe(document.body, {
+      childList: true,
+      subtree: true,
+      attributes: true,
+      characterData: true,
+    });
+  });
+}
+
+function isTargetPage() {
+  return /\/[^/]+\/advanced-search\/?$/.test(location.pathname);
+}
+
+function findSmallestByExactText(text) {
+  var best = null;
+  var bestSize = Infinity;
+  var nodes = document.querySelectorAll('h1, h2, h3, h4, h5, div, span, p, label');
+  for (var i = 0; i < nodes.length; i++) {
+    var el = nodes[i];
+    if (el.id === URFF_PANEL_ID || (el.closest && el.closest('#' + URFF_PANEL_ID))) {
+      continue;
+    }
+    if (el.textContent.trim() !== text) {
+      continue;
+    }
+    var size = el.innerHTML.length;
+    if (size < bestSize) {
+      best = el;
+      bestSize = size;
+    }
+  }
+  return best;
+}
+
+function isAfter(start, el) {
+  return !!(start.compareDocumentPosition(el) & Node.DOCUMENT_POSITION_FOLLOWING);
+}
+
+function isBefore(el, end) {
+  return !!(el.compareDocumentPosition(end) & Node.DOCUMENT_POSITION_FOLLOWING);
+}
+
+/** 見出し「因子」の後、かつ「白因子合計数」の前。 */
+function inFactorRange(el) {
+  var start = findSmallestByExactText('因子');
+  var end = findSmallestByExactText('白因子合計数');
+  if (!start || el === start || start.contains(el)) {
+    return false;
+  }
+  if (!isAfter(start, el)) {
+    return false;
+  }
+  if (end && (el === end || end.contains(el) || !isBefore(el, end))) {
+    return false;
+  }
+  return true;
+}
+
+function isPlusButton(btn) {
+  if (!btn || btn.tagName !== 'BUTTON') {
+    return false;
+  }
+  var svg = btn.querySelector('svg');
+  if (svg) {
+    var cls = svg.getAttribute('class') || '';
+    if (cls.indexOf('lucide-plus') !== -1) {
+      return true;
+    }
+  }
+  return btn.textContent.trim() === '+';
+}
+
+function factorPlusButtons() {
+  return Array.prototype.filter.call(document.querySelectorAll('button'), function (btn) {
+    return isPlusButton(btn) && inFactorRange(btn);
+  });
+}
+
+function triggerLabel(btn) {
+  var trunc = btn.querySelector('.truncate');
+  var raw = trunc ? trunc.textContent : btn.textContent;
+  return String(raw).replace(/\s+/g, ' ').trim();
+}
+
+function isStarOrScopeTrigger(btn) {
+  var t = triggerLabel(btn);
+  if (!t) {
+    return false;
+  }
+  if (t.indexOf('★') !== -1) {
+    return true;
+  }
+  return t === '全体' || t === '代表' || t.indexOf('継承元') === 0;
+}
+
+function factorNameTriggers() {
+  return Array.prototype.filter.call(
+    document.querySelectorAll('button[role="combobox"][aria-haspopup="dialog"]'),
+    function (btn) {
+      return inFactorRange(btn) && !isStarOrScopeTrigger(btn);
+    }
+  );
+}
+
+function findEmptyNameTrigger() {
+  var list = factorNameTriggers();
+  for (var i = 0; i < list.length; i++) {
+    if (triggerLabel(list[i]) === '') {
+      return list[i];
+    }
+  }
+  return null;
+}
+
+/** 空の因子なら唯一の＋。行があるときは最後の名前トリガーより後ろの最初の＋（グループ内）。 */
+function findRowAddPlus() {
+  var pluses = factorPlusButtons();
+  var triggers = factorNameTriggers();
+  if (triggers.length === 0) {
+    return pluses[0] || null;
+  }
+  var last = triggers[triggers.length - 1];
+  for (var i = 0; i < pluses.length; i++) {
+    if (isAfter(last, pluses[i])) {
+      return pluses[i];
+    }
+  }
+  return null;
+}
+
+function isClippedHidden(el) {
+  if (!el || el.getAttribute('aria-hidden') === 'true') {
+    return true;
+  }
+  var style = window.getComputedStyle(el);
+  if (style.clipPath && style.clipPath.indexOf('inset(50%)') !== -1) {
+    return true;
+  }
+  if (style.position === 'fixed' && parseFloat(style.width) < 2) {
+    return true;
+  }
+  return false;
+}
+
+function getOpenSearchInput() {
+  var inputs = document.querySelectorAll('input[role="combobox"][data-popup-open]');
+  for (var i = 0; i < inputs.length; i++) {
+    if (!isClippedHidden(inputs[i])) {
+      return inputs[i];
+    }
+  }
+  return null;
+}
+
+function getOpenOptions() {
+  var input = getOpenSearchInput();
+  if (!input) {
+    return [];
+  }
+  var id = input.getAttribute('aria-controls');
+  var list = id ? document.getElementById(id) : document.querySelector('[role="listbox"]');
+  if (!list) {
+    return [];
+  }
+  return Array.prototype.slice.call(list.querySelectorAll('[role="option"]'));
+}
+
+function optionLabel(el) {
+  return String(el.textContent || '').replace(/\s+/g, ' ').trim();
+}
+
+function setNativeInputValue(input, value) {
+  var desc = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value');
+  desc.set.call(input, value);
+  input.dispatchEvent(new Event('input', { bubbles: true }));
+  input.dispatchEvent(
+    new InputEvent('input', { bubbles: true, data: value, inputType: 'insertFromPaste' })
+  );
+}
+
+function pointerClick(el) {
+  el.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, cancelable: true }));
+  el.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true }));
+  el.dispatchEvent(new PointerEvent('pointerup', { bubbles: true, cancelable: true }));
+  el.dispatchEvent(new MouseEvent('mouseup', { bubbles: true, cancelable: true }));
+  el.click();
+}
+
+function closePopup() {
+  document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+}
+
+function throwIfAborted() {
+  if (abortRequested) {
+    throw new Error('中断しました');
+  }
+}
+
+async function ensureEmptyNameRow() {
+  var empty = findEmptyNameTrigger();
+  if (empty) {
+    return empty;
+  }
+  var plus = findRowAddPlus();
+  if (!plus) {
+    throw new Error('因子欄の＋が見つかりません。ログイン後の高度フレンド検索か確認してください。');
+  }
+  var before = factorNameTriggers().length;
+  pointerClick(plus);
+  await waitFor(function () {
+    return factorNameTriggers().length > before || findEmptyNameTrigger();
+  });
+  await nap(URFF_NAP_MS);
+  empty = findEmptyNameTrigger();
+  if (!empty) {
+    throw new Error('空の因子行を追加できませんでした。');
+  }
+  return empty;
+}
+
+async function selectNameInTrigger(trigger, name) {
+  pointerClick(trigger);
+  await waitFor(function () {
+    return !!getOpenSearchInput();
+  });
+  var input = getOpenSearchInput();
+  setNativeInputValue(input, name);
+  var wanted = normalizeSkillName(name);
+
+  await waitFor(function () {
+    var opts = getOpenOptions();
+    var hits = opts.filter(function (o) {
+      return normalizeSkillName(optionLabel(o)) === wanted;
+    });
+    return hits.length === 1 || opts.length > 0;
+  });
+  await nap(URFF_NAP_MS);
+
+  var matches = getOpenOptions().filter(function (o) {
+    return normalizeSkillName(optionLabel(o)) === wanted;
+  });
+  if (matches.length !== 1) {
+    closePopup();
+    return {
+      skipped: true,
+      reason: matches.length === 0 ? '候補なし' : '一致が複数',
+    };
+  }
+  pointerClick(matches[0]);
+  await waitFor(function () {
+    return normalizeSkillName(triggerLabel(trigger)) === wanted;
+  });
+  await nap(URFF_NAP_MS);
+  return { skipped: false };
+}
+
+async function fillNames(names, onProgress) {
+  var skipped = [];
+  for (var i = 0; i < names.length; i++) {
+    throwIfAborted();
+    var name = names[i];
+    if (onProgress) {
+      onProgress(i + 1, names.length, name);
+    }
+    var trigger = await ensureEmptyNameRow();
+    var result = await selectNameInTrigger(trigger, name);
+    if (result.skipped) {
+      skipped.push(name + '（' + result.reason + '）');
+    }
+  }
+  return skipped;
+}
+
+function formatLabel(parsed) {
+  var map = {
+    empty: '空',
+    alternating: 'U-tools（交互行）',
+    comma: 'カンマ区切り',
+    lines: '改行リスト',
+  };
+  return map[parsed.format] || parsed.format;
+}
+
+function setStatus(text) {
+  var el = document.getElementById('urff-status');
+  if (el) {
+    el.textContent = text;
+  }
+}
+
+function setLog(lines) {
+  var el = document.getElementById('urff-log');
+  if (el) {
+    el.textContent = lines.join('\n');
+  }
+}
+
+function mountPanel() {
+  if (document.getElementById(URFF_PANEL_ID)) {
+    return;
+  }
+  var root = document.createElement('div');
+  root.id = URFF_PANEL_ID;
+  root.innerHTML =
+    '<div class="urff-head">レンタル因子貼り付け</div>' +
+    '<textarea id="urff-input" rows="8" placeholder="U-toolsのスキル一覧を貼り付け"></textarea>' +
+    '<label class="urff-check"><input id="urff-one" type="checkbox"> 最初の1件だけ入れる（動作確認）</label>' +
+    '<div class="urff-actions">' +
+    '<button type="button" id="urff-run">実行</button>' +
+    '<button type="button" id="urff-stop" disabled>中断</button>' +
+    '</div>' +
+    '<div id="urff-status">検索ボタンは押しません。OR切替と個数は実行後に人手で。</div>' +
+    '<pre id="urff-log"></pre>';
+
+  var style = document.createElement('style');
+  style.textContent =
+    '#' +
+    URFF_PANEL_ID +
+    '{position:fixed;right:16px;bottom:16px;z-index:2147483000;width:320px;' +
+    'background:#1b1d22;color:#eee;border:1px solid #3a3f4b;border-radius:10px;' +
+    'padding:10px 12px;font:13px/1.4 sans-serif;box-shadow:0 8px 24px rgba(0,0,0,.4);}' +
+    '#' +
+    URFF_PANEL_ID +
+    ' .urff-head{font-weight:700;margin-bottom:8px;}' +
+    '#' +
+    URFF_PANEL_ID +
+    ' textarea{width:100%;box-sizing:border-box;background:#111318;color:#eee;' +
+    'border:1px solid #3a3f4b;border-radius:6px;padding:6px;resize:vertical;}' +
+    '#' +
+    URFF_PANEL_ID +
+    ' .urff-check{display:flex;gap:6px;align-items:center;margin:8px 0;font-size:12px;}' +
+    '#' +
+    URFF_PANEL_ID +
+    ' .urff-actions{display:flex;gap:8px;margin:8px 0;}' +
+    '#' +
+    URFF_PANEL_ID +
+    ' button{flex:1;padding:6px 8px;border-radius:6px;border:0;cursor:pointer;}' +
+    '#' +
+    URFF_PANEL_ID +
+    ' #urff-run{background:#16a34a;color:#fff;}' +
+    '#' +
+    URFF_PANEL_ID +
+    ' #urff-stop{background:#444;color:#ddd;}' +
+    '#' +
+    URFF_PANEL_ID +
+    ' #urff-status{font-size:12px;color:#bbb;white-space:pre-wrap;}' +
+    '#' +
+    URFF_PANEL_ID +
+    ' #urff-log{margin:8px 0 0;max-height:120px;overflow:auto;font-size:11px;color:#fca5a5;}';
+
+  document.documentElement.appendChild(style);
+  document.body.appendChild(root);
+
+  document.getElementById('urff-run').addEventListener('click', onRun);
+  document.getElementById('urff-stop').addEventListener('click', function () {
+    abortRequested = true;
+    setStatus('中断を要求しました…');
+  });
+}
+
+function unmountPanel() {
+  var panel = document.getElementById(URFF_PANEL_ID);
+  if (panel) {
+    panel.remove();
+  }
+}
+
+async function onRun() {
+  if (running) {
+    return;
+  }
+  var parsed = parseSkillList(document.getElementById('urff-input').value);
+  var names = parsed.names.slice();
+  if (document.getElementById('urff-one').checked) {
+    names = names.slice(0, 1);
+  }
+  if (names.length === 0) {
+    setStatus('スキル名がありません。');
+    return;
+  }
+  if (!findSmallestByExactText('因子')) {
+    setStatus('因子欄がありません。ログイン後の高度フレンド検索で開いてください。');
+    return;
+  }
+
+  running = true;
+  abortRequested = false;
+  document.getElementById('urff-run').disabled = true;
+  document.getElementById('urff-stop').disabled = false;
+  setLog([]);
+
+  try {
+    setStatus('形式: ' + formatLabel(parsed) + ' / ' + names.length + '件');
+    var skipped = await fillNames(names, function (current, total, name) {
+      setStatus('形式: ' + formatLabel(parsed) + '\n' + current + ' / ' + total + '  ' + name);
+    });
+    var msg = '完了 ' + names.length + '件。検索は人手で押してください。';
+    if (skipped.length) {
+      msg += '\nスキップ ' + skipped.length + '件';
+    }
+    setStatus(msg);
+    setLog(skipped);
+  } catch (err) {
+    setStatus(String(err && err.message ? err.message : err));
+  } finally {
+    running = false;
+    abortRequested = false;
+    document.getElementById('urff-run').disabled = false;
+    document.getElementById('urff-stop').disabled = true;
+  }
+}
+
+function syncPanel() {
+  if (!isTargetPage()) {
+    unmountPanel();
+    return;
+  }
+  mountPanel();
+}
+
+function patchHistory() {
+  var origPush = history.pushState;
+  var origReplace = history.replaceState;
+  history.pushState = function () {
+    origPush.apply(this, arguments);
+    setTimeout(syncPanel, 50);
+  };
+  history.replaceState = function () {
+    origReplace.apply(this, arguments);
+    setTimeout(syncPanel, 50);
+  };
+  window.addEventListener('popstate', function () {
+    setTimeout(syncPanel, 50);
+  });
+}
+
+patchHistory();
+syncPanel();
+setInterval(syncPanel, 1000);

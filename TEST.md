@@ -5,6 +5,8 @@ DOM 自動化は自動テストが書きにくい。実機のチェックリス�
 
 対象: ログイン済みの https://uma.pure-db.com/ja-jp/advanced-search
 
+導入: `npm run build` のあと、Tampermonkey で `umamusume-rental-factor-fill.user.js` を読み込む。動作確認はパネルの「最初の1件だけ入れる」をオンにする。
+
 ---
 
 ## パース

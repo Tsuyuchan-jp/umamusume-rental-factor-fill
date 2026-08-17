@@ -3,6 +3,7 @@
   "private": true,
   "description": "U-toolsのスキル一覧をウマ娘DB高度フレンド検索の因子欄へ貼り付けるTampermonkeyスクリプト",
   "scripts": {
-    "test": "node --test src/parseSkills.test.js"
+    "test": "node --test src/parseSkills.test.js src/normalizeName.test.js",
+    "build": "node scripts/build-userscript.js"
   }
 }
