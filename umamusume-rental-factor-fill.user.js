@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         レンタル因子貼り付け
 // @namespace    umamusume-rental-factor-fill
-// @version      0.1.3
+// @version      0.1.4
 // @description  U-toolsのスキル一覧をウマ娘DB高度フレンド検索の因子欄へ入力する
 // @match        https://uma.pure-db.com/*/advanced-search
 // @match        https://uma.pure-db.com/*/advanced-search*
@@ -410,6 +410,50 @@ function pointerClick(el) {
   el.click();
 }
 
+function dispatchEscape(el) {
+  var target = el || document;
+  var opts = {
+    key: 'Escape',
+    code: 'Escape',
+    keyCode: 27,
+    which: 27,
+    bubbles: true,
+    cancelable: true,
+  };
+  target.dispatchEvent(new KeyboardEvent('keydown', opts));
+  target.dispatchEvent(new KeyboardEvent('keyup', opts));
+}
+
+/** ポップアップ外へ pointerdown を送り、Base UI の外側クリック閉じを使う。 */
+function clickOutsidePopup() {
+  var heading = findSmallestByExactText('因子');
+  var panel = document.getElementById(URFF_PANEL_ID);
+  var backdrop = document.querySelector('[data-base-ui-backdrop]');
+  var el = heading || panel || backdrop;
+  if (!el) {
+    return;
+  }
+  var rect = el.getBoundingClientRect();
+  var x = rect.left + Math.min(8, Math.max(rect.width / 2, 1));
+  var y = rect.top + Math.min(8, Math.max(rect.height / 2, 1));
+  var opts = {
+    bubbles: true,
+    cancelable: true,
+    composed: true,
+    view: window,
+    clientX: x,
+    clientY: y,
+    button: 0,
+    pointerId: 1,
+    pointerType: 'mouse',
+  };
+  el.dispatchEvent(new PointerEvent('pointerdown', opts));
+  el.dispatchEvent(new MouseEvent('mousedown', opts));
+  el.dispatchEvent(new PointerEvent('pointerup', opts));
+  el.dispatchEvent(new MouseEvent('mouseup', opts));
+  el.click();
+}
+
 async function revealAndClick(el) {
   if (scrollIfNeeded(el)) {
     await nap(URFF_NAP_MS);
@@ -417,31 +461,65 @@ async function revealAndClick(el) {
   pointerClick(el);
 }
 
-function closePopup() {
-  document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+function getOpenPopupPanel() {
+  var input = getOpenSearchInput();
+  if (!input) {
+    return null;
+  }
+  var id = input.getAttribute('aria-controls');
+  var list = id ? document.getElementById(id) : document.querySelector('[role="listbox"]');
+  if (list) {
+    return list.parentElement || list;
+  }
+  return input.closest('[role="dialog"]') || input.parentElement;
 }
 
-/** Escape のあと、検索ポップアップが閉じるまで待つ。残っていたらもう一度。 */
+function popupShowsNoResults() {
+  var panel = getOpenPopupPanel();
+  if (!panel) {
+    return false;
+  }
+  return panel.textContent.indexOf('検索結果なし') !== -1;
+}
+
+function findExactOptions(wanted) {
+  return getOpenOptions().filter(function (o) {
+    return toWhiteFactorName(optionLabel(o)) === wanted;
+  });
+}
+
+/** 検索 input へ Escape → だめなら外側クリック。閉じるまで待ってから次へ進む。 */
 async function closePopupAndWait() {
   if (!getOpenSearchInput()) {
     return;
   }
-  closePopup();
+  var input = getOpenSearchInput();
+  try {
+    input.focus();
+  } catch (err) {}
+  dispatchEscape(input);
   try {
     await waitFor(function () {
       return !getOpenSearchInput();
-    }, 2000, 'ポップアップを閉じる');
+    }, 800, 'ポップアップを閉じる');
     return;
-  } catch (err) {
-    closePopup();
-  }
+  } catch (err) {}
+
+  clickOutsidePopup();
   try {
     await waitFor(function () {
       return !getOpenSearchInput();
-    }, 2000, 'ポップアップを閉じる(再試行)');
-  } catch (err) {
-    // 閉じきれなくても次件の復旧に任せる
-  }
+    }, 1500, 'ポップアップを閉じる(外側クリック)');
+    return;
+  } catch (err) {}
+
+  clickOutsidePopup();
+  dispatchEscape(getOpenSearchInput() || document.activeElement || document);
+  try {
+    await waitFor(function () {
+      return !getOpenSearchInput();
+    }, 1500, 'ポップアップを閉じる(再試行)');
+  } catch (err) {}
 }
 
 function throwIfAborted() {
@@ -486,6 +564,13 @@ async function ensureEmptyNameRow() {
 
 async function selectNameInTrigger(trigger, name) {
   await closePopupAndWait();
+  if (getOpenSearchInput()) {
+    await closePopupAndWait();
+  }
+  if (getOpenSearchInput()) {
+    return { skipped: true, reason: '検索欄を閉じられません' };
+  }
+
   await revealAndClick(trigger);
   try {
     await waitFor(function () {
@@ -502,22 +587,17 @@ async function selectNameInTrigger(trigger, name) {
 
   try {
     await waitFor(function () {
-      var opts = getOpenOptions();
-      for (var i = 0; i < opts.length; i++) {
-        if (toWhiteFactorName(optionLabel(opts[i])) === wanted) {
-          return true;
-        }
+      if (findExactOptions(wanted).length === 1) {
+        return true;
       }
-      return false;
+      return popupShowsNoResults();
     }, 4000, '候補の表示 (' + name + ')');
   } catch (err) {
     await closePopupAndWait();
     return { skipped: true, reason: '候補が表示されません' };
   }
 
-  var matches = getOpenOptions().filter(function (o) {
-    return toWhiteFactorName(optionLabel(o)) === wanted;
-  });
+  var matches = findExactOptions(wanted);
   if (matches.length !== 1) {
     await closePopupAndWait();
     return {
