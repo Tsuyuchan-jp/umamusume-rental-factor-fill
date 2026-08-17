@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         レンタル因子貼り付け
 // @namespace    umamusume-rental-factor-fill
-// @version      0.1.1
+// @version      0.1.2
 // @description  U-toolsのスキル一覧をウマ娘DB高度フレンド検索の因子欄へ入力する
 // @match        https://uma.pure-db.com/*/advanced-search
 // @match        https://uma.pure-db.com/*/advanced-search*
@@ -107,10 +107,12 @@ function normalizeSkillName(s) {
 /* パネルと因子入力。build 時にパース・正規化と結合する。 */
 
 var URFF_PANEL_ID = 'urff-panel';
-var URFF_NAP_MS = 80;
-var URFF_TIMEOUT_MS = 15000;
+var URFF_NAP_MS = 20;
+var URFF_TIMEOUT_MS = 8000;
 var abortRequested = false;
 var running = false;
+/** 因子セクションのルート。実行中に使い回す。 */
+var factorRoot = null;
 
 function nap(ms) {
   return new Promise(function (resolve) {
@@ -121,6 +123,7 @@ function nap(ms) {
 function waitFor(predicate, timeoutMs, label) {
   var timeout = timeoutMs == null ? URFF_TIMEOUT_MS : timeoutMs;
   var tag = label ? '待ち時間切れ: ' + label : '待ち時間切れ';
+  var observeTarget = document.body;
   return new Promise(function (resolve, reject) {
     if (predicate()) {
       resolve(true);
@@ -151,18 +154,13 @@ function waitFor(predicate, timeoutMs, label) {
       if (predicate()) {
         succeed();
       }
-    }, 100);
+    }, 50);
     var observer = new MutationObserver(function () {
       if (predicate()) {
         succeed();
       }
     });
-    observer.observe(document.body, {
-      childList: true,
-      subtree: true,
-      attributes: true,
-      characterData: true,
-    });
+    observer.observe(observeTarget, { childList: true, subtree: true });
   });
 }
 
@@ -191,6 +189,26 @@ function findSmallestByExactText(text) {
   return best;
 }
 
+function refreshFactorRoot() {
+  var start = findSmallestByExactText('因子');
+  var end = findSmallestByExactText('白因子合計数');
+  if (!start) {
+    factorRoot = null;
+    return null;
+  }
+  var el = start;
+  while (el.parentElement) {
+    var parent = el.parentElement;
+    if (end && parent.contains(end) && !el.contains(end)) {
+      factorRoot = el;
+      return el;
+    }
+    el = parent;
+  }
+  factorRoot = el;
+  return el;
+}
+
 function isAfter(start, el) {
   return !!(start.compareDocumentPosition(el) & Node.DOCUMENT_POSITION_FOLLOWING);
 }
@@ -199,8 +217,10 @@ function isBefore(el, end) {
   return !!(el.compareDocumentPosition(end) & Node.DOCUMENT_POSITION_FOLLOWING);
 }
 
-/** 見出し「因子」の後、かつ「白因子合計数」の前。 */
 function inFactorRange(el) {
+  if (factorRoot) {
+    return factorRoot.contains(el);
+  }
   var start = findSmallestByExactText('因子');
   var end = findSmallestByExactText('白因子合計数');
   if (!start || el === start || start.contains(el)) {
@@ -230,7 +250,8 @@ function isPlusButton(btn) {
 }
 
 function factorPlusButtons() {
-  return Array.prototype.filter.call(document.querySelectorAll('button'), function (btn) {
+  var scope = factorRoot || document;
+  return Array.prototype.filter.call(scope.querySelectorAll('button'), function (btn) {
     return isPlusButton(btn) && inFactorRange(btn);
   });
 }
@@ -253,8 +274,9 @@ function isStarOrScopeTrigger(btn) {
 }
 
 function factorNameTriggers() {
+  var scope = factorRoot || document;
   return Array.prototype.filter.call(
-    document.querySelectorAll('button[role="combobox"][aria-haspopup="dialog"]'),
+    scope.querySelectorAll('button[role="combobox"][aria-haspopup="dialog"]'),
     function (btn) {
       return inFactorRange(btn) && !isStarOrScopeTrigger(btn);
     }
@@ -337,25 +359,27 @@ function setNativeInputValue(input, value) {
   );
 }
 
-function reveal(el) {
-  if (!el || !el.scrollIntoView) {
-    return;
+function isInViewport(el) {
+  var rect = el.getBoundingClientRect();
+  return rect.bottom > 12 && rect.top < window.innerHeight - 12 && rect.right > 12 && rect.left < window.innerWidth - 12;
+}
+
+function scrollIfNeeded(el) {
+  if (!el || isInViewport(el)) {
+    return false;
   }
-  el.scrollIntoView({ block: 'center', inline: 'nearest', behavior: 'instant' });
+  el.scrollIntoView({ block: 'nearest', inline: 'nearest', behavior: 'instant' });
+  return true;
 }
 
 function pointerClick(el) {
-  reveal(el);
-  el.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, cancelable: true }));
-  el.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true }));
-  el.dispatchEvent(new PointerEvent('pointerup', { bubbles: true, cancelable: true }));
-  el.dispatchEvent(new MouseEvent('mouseup', { bubbles: true, cancelable: true }));
   el.click();
 }
 
 async function revealAndClick(el) {
-  reveal(el);
-  await nap(URFF_NAP_MS);
+  if (scrollIfNeeded(el)) {
+    await nap(URFF_NAP_MS);
+  }
   pointerClick(el);
 }
 
@@ -372,7 +396,6 @@ function throwIfAborted() {
 async function ensureEmptyNameRow() {
   var empty = findEmptyNameTrigger();
   if (empty) {
-    reveal(empty);
     return empty;
   }
   var plus = findRowAddPlus();
@@ -388,21 +411,19 @@ async function ensureEmptyNameRow() {
     try {
       await waitFor(function () {
         return factorNameTriggers().length > before || findEmptyNameTrigger();
-      }, 5000, '因子行の追加');
+      }, 4000, '因子行の追加');
     } catch (err) {
       attempt += 1;
       if (attempt >= 3) {
         throw err;
       }
-      await nap(200);
+      await nap(80);
     }
   }
-  await nap(URFF_NAP_MS);
   empty = findEmptyNameTrigger();
   if (!empty) {
     throw new Error('空の因子行を追加できませんでした。');
   }
-  reveal(empty);
   return empty;
 }
 
@@ -411,7 +432,7 @@ async function selectNameInTrigger(trigger, name) {
   try {
     await waitFor(function () {
       return !!getOpenSearchInput();
-    }, URFF_TIMEOUT_MS, '検索欄を開く (' + name + ')');
+    }, 4000, '検索欄を開く (' + name + ')');
   } catch (err) {
     return { skipped: true, reason: '検索欄が開きません' };
   }
@@ -422,16 +443,17 @@ async function selectNameInTrigger(trigger, name) {
   try {
     await waitFor(function () {
       var opts = getOpenOptions();
-      var hits = opts.filter(function (o) {
-        return normalizeSkillName(optionLabel(o)) === wanted;
-      });
-      return hits.length === 1 || opts.length > 0;
-    }, URFF_TIMEOUT_MS, '候補の表示 (' + name + ')');
+      for (var i = 0; i < opts.length; i++) {
+        if (normalizeSkillName(optionLabel(opts[i])) === wanted) {
+          return true;
+        }
+      }
+      return false;
+    }, 4000, '候補の表示 (' + name + ')');
   } catch (err) {
     closePopup();
     return { skipped: true, reason: '候補が表示されません' };
   }
-  await nap(URFF_NAP_MS);
 
   var matches = getOpenOptions().filter(function (o) {
     return normalizeSkillName(optionLabel(o)) === wanted;
@@ -443,20 +465,20 @@ async function selectNameInTrigger(trigger, name) {
       reason: matches.length === 0 ? '候補なし' : '一致が複数',
     };
   }
-  await revealAndClick(matches[0]);
+  pointerClick(matches[0]);
   try {
     await waitFor(function () {
       return normalizeSkillName(triggerLabel(trigger)) === wanted;
-    }, URFF_TIMEOUT_MS, '選択の反映 (' + name + ')');
+    }, 4000, '選択の反映 (' + name + ')');
   } catch (err) {
     closePopup();
     return { skipped: true, reason: '選択が反映されません' };
   }
-  await nap(URFF_NAP_MS);
   return { skipped: false };
 }
 
 async function fillNames(names, onProgress) {
+  refreshFactorRoot();
   var skipped = [];
   for (var i = 0; i < names.length; i++) {
     throwIfAborted();
@@ -593,6 +615,7 @@ async function onRun() {
 
   try {
     setStatus('形式: ' + formatLabel(parsed) + ' / ' + names.length + '件');
+    refreshFactorRoot();
     var skipped = await fillNames(names, function (current, total, name) {
       setStatus('形式: ' + formatLabel(parsed) + '\n' + current + ' / ' + total + '  ' + name);
     });
